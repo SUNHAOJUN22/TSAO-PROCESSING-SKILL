@@ -64,8 +64,20 @@ def closure_fraction(inputs: dict[str, float], outputs: dict[str, float]) -> flo
 
 def stoichiometric_rank(matrix: list[list[float]]) -> int:
     try:
-        values = np.asarray(matrix, dtype=float)
+        raw_values = np.asarray(matrix)
     except (TypeError, ValueError) as exc:
+        raise ValueError("rectangular numeric matrix required") from exc
+    # Casting complex arrays to float can discard imaginary or nonfinite
+    # components with only a warning. Stoichiometric coefficients must be real,
+    # including scalars inside object arrays, before any such conversion.
+    if np.iscomplexobj(raw_values) or (
+        raw_values.dtype.kind == "O"
+        and any(isinstance(value, (complex, np.complexfloating)) for value in raw_values.flat)
+    ):
+        raise ValueError("matrix values must be real")
+    try:
+        values = np.asarray(raw_values, dtype=float)
+    except (OverflowError, TypeError, ValueError) as exc:
         raise ValueError("rectangular numeric matrix required") from exc
     if values.ndim != 2 or values.size == 0 or 0 in values.shape:
         raise ValueError("non-empty 2D matrix required")
