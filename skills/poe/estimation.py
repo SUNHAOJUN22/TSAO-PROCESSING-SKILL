@@ -542,9 +542,11 @@ def assess_identifiability(
     # The ordinary path keeps the original unscaled SVD so representative
     # Jacobians do not pay for an additional max/abs/divide pass. Some finite
     # matrices near the IEEE-754 limits can nevertheless overflow or underflow
-    # inside SVD. Only then retry after one positive global scale; rank and the
-    # 2-norm condition number are invariant to that scale, unlike per-column
-    # normalization which could hide genuine parameter ill-conditioning.
+    # inside SVD. Nonzero subnormal singular values also require scaling: an
+    # absolute rank tolerance at that scale can round up to the singular value
+    # and incorrectly report a deficient rank. Retry after one positive global
+    # scale; rank and the 2-norm condition number are invariant to that scale,
+    # unlike per-column normalization which could hide genuine ill-conditioning.
     try:
         with np.errstate(over="ignore", invalid="ignore", under="ignore"):
             singular = np.linalg.svd(matrix, compute_uv=False)
@@ -552,8 +554,11 @@ def assess_identifiability(
         singular = np.asarray([], dtype=float)
 
     needs_scaled_retry = singular.size != min(matrix.shape) or not np.isfinite(singular).all()
-    if not needs_scaled_retry and singular.size and singular[-1] == 0.0 and np.any(matrix != 0.0):
-        needs_scaled_retry = True
+    if not needs_scaled_retry and singular.size:
+        if 0.0 < singular[-1] < np.finfo(float).tiny:
+            needs_scaled_retry = True
+        elif singular[-1] == 0.0 and np.any(matrix != 0.0):
+            needs_scaled_retry = True
 
     if needs_scaled_retry:
         scale = float(np.max(np.abs(matrix)))
