@@ -491,6 +491,11 @@ def finite_difference_jacobian(
                 raise ValueError("finite-difference perturbation exceeds the finite range")
             if upper_value == scalar or lower_value == scalar:
                 raise ValueError("finite-difference step is too small to perturb the parameter")
+        # The callback sees rounded parameter values. Their realized separation
+        # can differ substantially from 2*step near machine precision.
+        denominator = upper_value - lower_value
+        if not safe_perturbations and not math.isfinite(denominator):
+            raise ValueError("finite-difference perturbation span exceeds the finite range")
         plus = params.copy()
         minus = params.copy()
         plus[index] = upper_value
