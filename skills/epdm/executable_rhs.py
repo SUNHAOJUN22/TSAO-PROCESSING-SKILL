@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from numbers import Real
 from types import MappingProxyType
 
 import numpy as np
@@ -140,7 +141,7 @@ class KineticParameterSet:
             )
 
     def rate_constant(self, temperature_k: float) -> float:
-        if isinstance(temperature_k, bool) or not isinstance(temperature_k, (int, float)):
+        if isinstance(temperature_k, bool) or not isinstance(temperature_k, Real):
             raise ContractValidationError("temperature_k must be finite numeric")
         try:
             return arrhenius_rate_constant(
