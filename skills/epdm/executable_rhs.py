@@ -10,10 +10,10 @@ from types import MappingProxyType
 import numpy as np
 
 from .contracts import ContractValidationError, GateDecision, ReactionFamily
+from .kinetics import arrhenius_rate_constant
 from .reaction_network import MomentRuleKind, ReactionChannel, ReactionNetworkDefinition
 from .state_generator import GeneratedStateDefinition
 
-_GAS_CONSTANT_J_MOL_K = 8.31446261815324
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 _FIRST_ORDER_UNIT = "1/s"
 _SECOND_ORDER_UNIT = "m^3/(mol*s)"
@@ -140,19 +140,17 @@ class KineticParameterSet:
             )
 
     def rate_constant(self, temperature_k: float) -> float:
-        if isinstance(temperature_k, bool) or not math.isfinite(float(temperature_k)):
+        if isinstance(temperature_k, bool) or not isinstance(temperature_k, (int, float)):
             raise ContractValidationError("temperature_k must be finite numeric")
-        if temperature_k <= 0:
-            raise ContractValidationError("temperature_k must be positive")
-        exponent = (
-            -self.activation_energy_j_mol
-            / _GAS_CONSTANT_J_MOL_K
-            * (1.0 / temperature_k - 1.0 / self.reference_temperature_k)
-        )
-        value = self.k_ref_value * math.exp(exponent)
-        if not math.isfinite(value) or value < 0:
-            raise ContractValidationError("temperature-adjusted rate constant is invalid")
-        return value
+        try:
+            return arrhenius_rate_constant(
+                self.k_ref_value,
+                self.activation_energy_j_mol,
+                temperature_k,
+                self.reference_temperature_k,
+            )
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ContractValidationError(str(exc)) from exc
 
     def as_dict(self) -> dict[str, object]:
         return {

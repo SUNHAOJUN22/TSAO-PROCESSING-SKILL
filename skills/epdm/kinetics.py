@@ -156,18 +156,19 @@ def active_site_fraction(total_metal_mol: float, active_site_mol: float) -> floa
     return active / total
 
 
-def _arrhenius_scaled(rate: float, activation: float, inverse_temperature_delta: float) -> float:
-    # Zero activation has no temperature dependence, including when reciprocal
-    # temperatures themselves exceed the binary64 range.
-    if activation == 0.0:
-        return rate
-    exponent = -(activation / GAS_CONSTANT_J_MOL_K) * inverse_temperature_delta
-    if not math.isfinite(exponent):
-        raise ValueError(
-            "Arrhenius exponent became non-finite; reduce the input magnitude or check units"
-        )
+def _arrhenius_product(rate: float, exponent: float) -> float:
+    """Evaluate the complete positive rate before applying binary64 range limits."""
+    if rate == 0.0:
+        return 0.0
     try:
-        scaled = rate * math.exp(exponent)
+        # Keep the established ordinary path. Outside this range, exp alone
+        # can overflow or lose subnormal precision even when its product with
+        # the reference rate remains representable.
+        scaled = (
+            rate * math.exp(exponent)
+            if -700.0 <= exponent <= 700.0
+            else math.exp(math.log(rate) + exponent)
+        )
     except OverflowError as exc:
         raise ValueError(
             "Arrhenius scaling overflowed; check temperatures and energy units"
@@ -176,7 +177,24 @@ def _arrhenius_scaled(rate: float, activation: float, inverse_temperature_delta:
         raise ValueError(
             "Arrhenius-scaled rate became non-finite; reduce the input magnitude or check units"
         )
+    if scaled == 0.0:
+        raise ValueError(
+            "positive Arrhenius-scaled rate underflows the nonzero floating-point range"
+        )
     return scaled
+
+
+def _arrhenius_scaled(rate: float, activation: float, inverse_temperature_delta: float) -> float:
+    # Zero activation has no temperature dependence, including when reciprocal
+    # temperatures themselves exceed the binary64 range.
+    if activation == 0.0 or rate == 0.0:
+        return rate
+    exponent = -(activation / GAS_CONSTANT_J_MOL_K) * inverse_temperature_delta
+    if not math.isfinite(exponent):
+        raise ValueError(
+            "Arrhenius exponent became non-finite; reduce the input magnitude or check units"
+        )
+    return _arrhenius_product(rate, exponent)
 
 
 def arrhenius_rate_constant(
@@ -227,18 +245,32 @@ def _temperature_adjusted_validated(
         -(activation_energies.deactivation_J_mol / GAS_CONSTANT_J_MOL_K) * inverse_delta,
         -(activation_energies.poison_J_mol / GAS_CONSTANT_J_MOL_K) * inverse_delta,
     )
-    if not math.isfinite(
-        max(
-            abs(exponents[0]),
-            abs(exponents[1]),
-            abs(exponents[2]),
-            abs(exponents[3]),
-            abs(exponents[4]),
-            abs(exponents[5]),
-        )
-    ):
+    maximum_exponent = max(
+        abs(exponents[0]),
+        abs(exponents[1]),
+        abs(exponents[2]),
+        abs(exponents[3]),
+        abs(exponents[4]),
+        abs(exponents[5]),
+    )
+    if not math.isfinite(maximum_exponent):
         raise ValueError(
             "Arrhenius exponent became non-finite; reduce the input magnitude or check units"
+        )
+    if maximum_exponent > 700.0:
+        rates = (
+            parameters.kp_e_L_mol_s,
+            parameters.kp_p_L_mol_s,
+            parameters.kp_d_L_mol_s,
+            parameters.k_transfer_s,
+            parameters.k_deactivation_s,
+            parameters.k_poison_L_mol_s,
+        )
+        return EpdmKineticParameters(
+            *(
+                _arrhenius_product(rate, exponent)
+                for rate, exponent in zip(rates, exponents, strict=True)
+            )
         )
     try:
         values = (
@@ -260,6 +292,17 @@ def _temperature_adjusted_validated(
                     "Arrhenius-scaled rate became non-finite; "
                     "reduce the input magnitude or check units"
                 )
+    if (
+        (values[0] == 0.0 and parameters.kp_e_L_mol_s > 0.0)
+        or (values[1] == 0.0 and parameters.kp_p_L_mol_s > 0.0)
+        or (values[2] == 0.0 and parameters.kp_d_L_mol_s > 0.0)
+        or (values[3] == 0.0 and parameters.k_transfer_s > 0.0)
+        or (values[4] == 0.0 and parameters.k_deactivation_s > 0.0)
+        or (values[5] == 0.0 and parameters.k_poison_L_mol_s > 0.0)
+    ):
+        raise ValueError(
+            "positive Arrhenius-scaled rate underflows the nonzero floating-point range"
+        )
     return EpdmKineticParameters(*values)
 
 
