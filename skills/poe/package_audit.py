@@ -66,7 +66,12 @@ def _safe_relative(value: object) -> bool:
     if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
         return False
     pure = PurePosixPath(value)
-    return not pure.is_absolute() and ".." not in pure.parts and not pure.parts[0].endswith(":")
+    return (
+        bool(pure.parts)
+        and not pure.is_absolute()
+        and ".." not in pure.parts
+        and not pure.parts[0].endswith(":")
+    )
 
 
 def _looks_like_placeholder(path: Path) -> bool:
@@ -101,6 +106,27 @@ def _load_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     return data, None
 
 
+def _validate_decision(
+    record: dict[str, Any], field: str, label: str, errors: list[str], holds: list[str]
+) -> None:
+    status = record.get(field)
+    if status == "FAIL":
+        errors.append(f"{label} explicitly failed")
+    elif status in ("NOT_EVALUATED", "HOLD"):
+        holds.append(f"{label} is {status}")
+    elif status not in ("PASS", "CONDITIONAL"):
+        errors.append(f"{label} has invalid {field}")
+    elif status == "PASS":
+        approver = record.get("approver")
+        if not isinstance(approver, str) or not approver.strip():
+            errors.append(f"{label}: PASS requires named approver")
+    refs = record.get("evidence_ids")
+    if not isinstance(refs, list) or not refs:
+        holds.append(f"{label} has no evidence_ids")
+    elif any(not isinstance(ref, str) or not ref.strip() for ref in refs):
+        errors.append(f"{label} has invalid evidence_ids")
+
+
 def _validate_package_requirement_trace(data: dict[str, Any]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     holds: list[str] = []
@@ -126,11 +152,7 @@ def _validate_package_requirement_trace(data: dict[str, Any]) -> tuple[list[str]
             holds.append(
                 f"requirement {requirement_id or index} lacks criterion or verification method"
             )
-        if item.get("status") == "PASS" and not item.get("approver"):
-            errors.append(f"requirement {requirement_id or index}: PASS requires named approver")
-        evidence_ids = item.get("evidence_ids")
-        if not isinstance(evidence_ids, list) or not evidence_ids:
-            holds.append(f"requirement {requirement_id or index} has no evidence_ids")
+        _validate_decision(item, "status", f"requirement {requirement_id or index}", errors, holds)
     return errors, holds
 
 
@@ -152,11 +174,11 @@ def _validate_package_conflicts(data: dict[str, Any]) -> tuple[list[str], list[s
         else:
             seen.add(conflict_id)
         status = item.get("status")
-        if status not in {"OPEN", "MITIGATED", "RESOLVED", "REJECTED"}:
+        if status not in ("OPEN", "MITIGATED", "RESOLVED", "REJECTED"):
             errors.append(f"conflict {conflict_id or index} has invalid status")
         if status == "OPEN":
             holds.append(f"conflict {conflict_id or index} remains OPEN")
-        elif status in {"MITIGATED", "RESOLVED", "REJECTED"} and not item.get("approver"):
+        elif status in ("MITIGATED", "RESOLVED", "REJECTED") and not item.get("approver"):
             errors.append(f"conflict {conflict_id or index}: {status} requires named approver")
     return errors, holds
 
@@ -182,9 +204,9 @@ def _validate_evidence_ledger(data: dict[str, Any]) -> tuple[set[str], list[str]
             if not isinstance(record.get(field), str) or not record[field].strip():
                 errors.append(f"evidence {evidence_id}: {field} is required")
         status = record.get("status")
-        if status not in {"REPORTED", "CALCULATED", "QUALIFIED", "HOLD", "SUPERSEDED", "RETRACTED"}:
+        if status not in ("REPORTED", "CALCULATED", "QUALIFIED", "HOLD", "SUPERSEDED", "RETRACTED"):
             errors.append(f"evidence {evidence_id}: invalid status")
-        if status in {"HOLD", "SUPERSEDED", "RETRACTED"}:
+        if status in ("HOLD", "SUPERSEDED", "RETRACTED"):
             holds.append(f"evidence {evidence_id} is not decision-qualified: {status}")
         if record.get("decision_use") is True and status != "QUALIFIED":
             errors.append(f"evidence {evidence_id}: decision_use requires QUALIFIED status")
@@ -348,14 +370,7 @@ def audit_process_package(root: Path) -> dict[str, Any]:
             if blocking_conflicts(data):
                 holds.append(f"{rel}: unresolved conflicts block relevant Gates")
         elif name == "acceptance":
-            result = data.get("result")
-            if result not in {"NOT_EVALUATED", "HOLD", "CONDITIONAL", "PASS", "FAIL"}:
-                errors.append(f"{rel}: invalid acceptance result")
-            if result == "PASS" and not data.get("approver"):
-                errors.append(f"{rel}: PASS acceptance requires named approver")
-            evidence_ids = data.get("evidence_ids")
-            if not isinstance(evidence_ids, list) or not evidence_ids:
-                holds.append(f"{rel}: acceptance has no evidence_ids")
+            _validate_decision(data, "result", f"{rel}: acceptance", errors, holds)
         elif name == "evidence_ledger":
             _, ledger_errors, ledger_holds = _validate_evidence_ledger(data)
             errors.extend(f"{rel}: {item}" for item in ledger_errors)
@@ -373,7 +388,8 @@ def audit_process_package(root: Path) -> dict[str, Any]:
         if isinstance(record, dict) and isinstance(record.get("evidence_ids"), list):
             referenced.update(item for item in record["evidence_ids"] if isinstance(item, str))
     trace_record = loaded_records.get("requirement_trace", {})
-    for item in trace_record.get("requirements", []) if isinstance(trace_record, dict) else []:
+    requirements = trace_record.get("requirements", [])
+    for item in requirements if isinstance(requirements, list) else []:
         if isinstance(item, dict) and isinstance(item.get("evidence_ids"), list):
             referenced.update(value for value in item["evidence_ids"] if isinstance(value, str))
     acceptance_record = loaded_records.get("acceptance", {})
@@ -383,6 +399,10 @@ def audit_process_package(root: Path) -> dict[str, Any]:
         referenced.update(
             value for value in acceptance_record["evidence_ids"] if isinstance(value, str)
         )
+    models = loaded_records.get("model_passports", {}).get("models", [])
+    for model in models if isinstance(models, list) else []:
+        if isinstance(model, dict) and isinstance(model.get("evidence_ids"), list):
+            referenced.update(ref for ref in model["evidence_ids"] if isinstance(ref, str))
     unknown_evidence = sorted(referenced - evidence_ids)
     if unknown_evidence:
         errors.append(f"package references unknown evidence IDs: {unknown_evidence}")

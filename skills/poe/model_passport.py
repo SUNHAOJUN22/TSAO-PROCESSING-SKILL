@@ -27,7 +27,12 @@ def _safe_relative(value: object) -> bool:
     if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
         return False
     pure = PurePosixPath(value)
-    return not pure.is_absolute() and ".." not in pure.parts and not pure.parts[0].endswith(":")
+    return (
+        bool(pure.parts)
+        and not pure.is_absolute()
+        and ".." not in pure.parts
+        and not pure.parts[0].endswith(":")
+    )
 
 
 def validate_model_passport(record: dict[str, Any]) -> dict[str, Any]:
@@ -43,7 +48,8 @@ def validate_model_passport(record: dict[str, Any]) -> dict[str, Any]:
     model_id = record.get("model_id")
     if not isinstance(model_id, str) or not re.fullmatch(r"POE-MODEL-[0-9]{3}", model_id):
         errors.append("model_id must match POE-MODEL-NNN")
-    if record.get("model_type") not in _ALLOWED_TYPES:
+    model_type = record.get("model_type")
+    if not isinstance(model_type, str) or model_type not in _ALLOWED_TYPES:
         errors.append("unsupported model_type")
     for field in ("software", "software_version", "purpose", "unit_system", "applicability_domain"):
         if not isinstance(record.get(field), str) or not record[field].strip():
@@ -54,7 +60,7 @@ def validate_model_passport(record: dict[str, Any]) -> dict[str, Any]:
     if source_path is not None and not _safe_relative(source_path):
         errors.append("source_path must be safe and relative")
     digest = record.get("sha256")
-    if digest is not None and not _SHA256.fullmatch(str(digest)):
+    if digest is not None and (not isinstance(digest, str) or not _SHA256.fullmatch(digest)):
         errors.append("sha256 must contain 64 lowercase hexadecimal characters")
     dependencies = record.get("dependencies")
     if not isinstance(dependencies, list) or any(
@@ -64,19 +70,26 @@ def validate_model_passport(record: dict[str, Any]) -> dict[str, Any]:
     evidence_ids = record.get("evidence_ids")
     if not isinstance(evidence_ids, list) or not evidence_ids:
         holds.append("model passport needs evidence_ids")
+    elif any(not isinstance(ref, str) or not ref.strip() for ref in evidence_ids):
+        errors.append("model passport has invalid evidence_ids")
     execution = record.get("execution_status")
     validation = record.get("validation_status")
-    if execution not in _ALLOWED_EXECUTION:
+    if not isinstance(execution, str) or execution not in _ALLOWED_EXECUTION:
         errors.append("invalid execution_status")
-    if validation not in _ALLOWED_VALIDATION:
+    if not isinstance(validation, str) or validation not in _ALLOWED_VALIDATION:
         errors.append("invalid validation_status")
-    if validation == "PASS":
+    elif validation == "FAIL":
+        errors.append("model validation explicitly failed")
+    elif validation == "PASS":
         if execution != "QUALIFIED_REFERENCE":
             errors.append("PASS validation requires QUALIFIED_REFERENCE execution")
-        if not record.get("approver"):
+        approver = record.get("approver")
+        if not isinstance(approver, str) or not approver.strip():
             errors.append("PASS validation requires named approver")
-    if execution in {"NOT_EXECUTED", "HISTORICAL_ONLY"}:
+    if execution in ("NOT_EXECUTED", "HISTORICAL_ONLY"):
         holds.append("model has not been re-executed and qualified in the active environment")
+    elif validation in ("HOLD", "NOT_EVALUATED"):
+        holds.append(f"model validation is {validation}")
     status = "FAIL" if errors else "HOLD" if holds else "PASS"
     return {
         "status": status,
@@ -93,6 +106,8 @@ def validate_model_passport_registry(data: dict[str, Any]) -> dict[str, Any]:
         return {"status": "FAIL", "pass": False, "errors": ["models must be a list"], "holds": []}
     errors: list[str] = []
     holds: list[str] = []
+    if not data["models"]:
+        holds.append("model registry has no model passports")
     seen: set[str] = set()
     for index, record in enumerate(data["models"], start=1):
         if not isinstance(record, dict):

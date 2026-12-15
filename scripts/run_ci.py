@@ -335,7 +335,8 @@ def main() -> int:
     _remove_generated_release_directories(root)
     checks = [
         run(
-            [sys.executable, "-m", "compileall", "-q", "-j", "0", "tsao", "scripts", "skills"],
+            # Serial compilation also works in runners without multiprocessing IPC.
+            [sys.executable, "-m", "compileall", "-q", "-j", "1", "tsao", "scripts", "skills"],
             cwd=root,
         ),
         run([sys.executable, "-m", "coverage", "erase"], cwd=root),

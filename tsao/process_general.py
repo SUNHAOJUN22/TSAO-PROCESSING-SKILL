@@ -108,10 +108,13 @@ def recycle_impurity_steady_state(
     purge_fraction = _finite(purge_fraction, "purge fraction")
     if fresh_input < 0 or not 0 <= recycle_fraction < 1 or not 0 <= purge_fraction <= 1:
         raise ValueError("invalid fresh input, recycle fraction or purge fraction")
-    retained = finite_product(recycle_fraction, 1.0 - purge_fraction, label="retained fraction")
-    if retained >= 1.0:
-        raise ValueError("recycle impurity network has no finite steady state")
-    return finite_product(fresh_input, divisor=1.0 - retained, label="recycle impurity")
+    # Near full recycle, rounding (1 - purge) first can erase a purge
+    # comparable to the entire unrecycled fraction. Sum the two loss paths.
+    with localcontext() as context:
+        context.prec = 80
+        recycle = Decimal.from_float(recycle_fraction)
+        loss = (1 - recycle) + recycle * Decimal.from_float(purge_fraction)
+        return _decimal_result(Decimal.from_float(fresh_input) / loss, "recycle impurity")
 
 
 def semibatch_accumulation(feed_rate: float, consumption_rate: float, duration_s: float) -> float:

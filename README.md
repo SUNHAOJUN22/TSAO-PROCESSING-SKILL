@@ -1,101 +1,176 @@
 # TSAO Process Intelligence OS
 
-[简体中文](README.zh-CN.md) · [Architecture](ARCHITECTURE.md) · [Capability matrix](docs/CAPABILITY_MATRIX.md) · [Visual system](docs/README_VISUAL_SYSTEM.md)
+[简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Balance example](#balance-example) · [Verification](#verification) · [Equations](#equations) · [Diagram index](#diagram-index)
 
-![From process quantities to traceable decisions — English concept illustration](docs/assets/vision-en.png)
+TSAO checks material and energy balances, runs polymer process reference models, and traces an engineering decision back to its inputs. Use it from Python or the command line when reviewing a flowsheet, comparing reactor assumptions, or preparing a process package.
 
-TSAO is a Python 3.11+ toolkit for chemical process development, dimensioned balances, EPDM/POE reference models, evidence records and conservative acceptance decisions. Four installable Skills share a CLI and source identity contract: `process-general`, `epdm`, `poe`, and `polymer-general`. The repository contains calculation and validation code, not an authenticated web service or a plant control system.
+A unit takes in **100 kg/h** and sends out **100 kg/h**. One component loses 1 kg/h while another gains 1 kg/h. The total closes. The [worked example](#balance-example) shows how to find both discrepancies and interpret the result.
 
-The illustration expresses the project vision. Its curves and molecules are conceptual, not measurements, calibrated predictions, or proof of industrial performance. The equations below identify their actual implementation and assumptions.
+> **Release status · 0.1.0-alpha.15**
+>
+> Use an authorized checkout of `main` for research and software verification. The [distribution policy](tsao/distribution_policy.py) blocks public wheels, source distributions and source snapshots while historical metadata remains controlled. The software does not operate plant equipment or grant engineering approval.
 
-## Four-stage EPDM scientific architecture
+## Quick start
 
-![Editable TSAO process architecture](docs/assets/atlas-v2/architecture-en.svg)
+Run the following commands from the repository root. The [CI matrix](.github/workflows/ci.yml) covers Python 3.11–3.14 on Windows and Ubuntu. Use a standard virtual environment with **no inherited system site packages**. The examples run directly from the checkout.
 
-Original technical concept diagram. Monomer feed is not dissolved concentration, and reference equations are not validated industrial predictions. The applicable temperature, phase model and source records must be checked independently.
-
-## What the code delivers
-
-| Capability | Entry point | Result and limitation |
-|---|---|---|
-| Process-package review | [`validate_process_package`](tsao/process_package.py) | Topology, compositions, mass/component/energy residuals, decisions and evidence references; supplied-package software review |
-| Quantity-aware material balance | [`evaluate_material_balance`](skills/poe/material_balance.py) | Explicit mass/molar basis, conversion, reactions, accumulation and componentwise tolerances |
-| Decision tracks | [`derive_decision_tracks_from_root`](skills/poe/acceptance_status.py) | Separate software, engineering and HSE states; local artifact bytes must match declared SHA-256 |
-| EPDM model contracts | [`canonical_loader.py`](skills/epdm/canonical_loader.py), [`numerical_integration.py`](skills/epdm/numerical_integration.py) | Versioned canonical records, reaction/state linkage and adaptive integration |
-| POE reference kinetics | [`kinetics.py`](skills/poe/kinetics.py), [`estimation.py`](skills/poe/estimation.py) | RK4 trajectories and bounded one-parameter reference fitting; not industrial parameter release |
-| Reproducibility and packaging | [`provenance.py`](tsao/provenance.py), [`skillpacks.py`](tsao/skillpacks.py) | Canonical source identities, four-Skill inventory and distribution containment |
-
-### EPDM input-to-evidence flow (conceptual, editable)
-
-```mermaid
-flowchart LR
-  A["Feed records and assays"] --> B["Temperature, phase pressure or activity"]
-  B --> C["Valid-range VLE / solubility model"]
-  C --> D["Liquid E / P / ENB concentrations"]
-  D --> E["Time-dependent kinetics and balances"]
-  E --> F["Numerical residuals and provenance"]
-  F --> G{"Independent evidence gate"}
-  G -->|"HOLD / missing validity"| B
-  G -->|"Scope-specific review"| H["Reviewable process decision"]
-  classDef phase fill:#0E7490,color:#fff,stroke:#67E8F9;
-  classDef kinetic fill:#7C3AED,color:#fff,stroke:#C4B5FD;
-  classDef gate fill:#9A3412,color:#fff,stroke:#FDBA74;
-  class B,C,D phase;
-  class E,F kinetic;
-  class G gate;
-```
-
-This is an **editable method diagram**, not experimental evidence or a validated industrial prediction. Ethylene/propylene/ENB feed fractions must not be substituted for liquid concentrations or copolymer incorporation ratios. Use the component-appropriate phase-equilibrium model, its documented temperature range, and relevant partial pressures, fugacities or liquid activities; do not presume one Henry-law form applies to every monomer. A semibatch or batch run requires time-resolved states or clearly identified initial/final conditions. Missing thermodynamic correlations or measurement evidence remain **HOLD**, not inferred values.
-
-### Current qualification and distribution boundary
-
-`artifact_software_qualification=PASS` qualifies the tested source checkout and software contracts. Scientific, engineering, HSE, customer and industrial approvals require their own evidence. A matching hash proves file identity, not the truth of a measurement or the identity/authority of an approver.
-
-The tracked historical source metadata remains controlled. Public wheel, sdist and source-snapshot generation is intentionally blocked with `BLOCKED_CONTROLLED_METADATA_CLASSIFICATION`; no classification is changed by this repair. CI tests that these commands fail without emitting a distributable artifact. Use the authorized source checkout until the relevant owner/legal/IP/security classification decision is recorded.
-
-## Install and run
-
-Use a standard virtual environment with no inherited system site packages. The existing CI matrix covers Python 3.11–3.14 on Windows and Ubuntu; results apply to the exact tested commit.
+**Linux · Bash**
 
 ```bash
-python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# Windows PowerShell: .venv\Scripts\Activate.ps1
-python -m pip install -e '.[dev]'
+python -m venv ../tsao-venv
+source ../tsao-venv/bin/activate
+```
+
+**Windows · PowerShell**
+
+```powershell
+python -m venv ../tsao-venv
+..\tsao-venv\Scripts\Activate.ps1
+```
+
+**Both platforms** · Verify and install the pinned dependencies, then run the first-order reactor example.
+
+```bash
 python scripts/verify_dependency_lock.py requirements.lock --pyproject pyproject.toml
-python -m tsao.cli doctor --root . --profile core
-python -m tsao.skillpacks --root .
+python -m pip install --require-hashes -r requirements.lock
+python -m pip check
+python -m tsao.cli poe reference-demo
+```
+
+At $k=0.2$ s⁻¹ and a total residence time of 5 s, the [ideal reactor models](skills/poe/reactors.py) return the following conversion fractions. The status is `CALCULATED_REFERENCE_ONLY`.
+
+| Reactor | JSON field | Expected value |
+|---|---|---:|
+| One continuously stirred tank | `CSTR` | 0.500000 |
+| Two equal stirred tanks in series | `reactors.two_cstr_conversion` | 0.555556 |
+| Plug flow | `PFR` | 0.632121 |
+
+These values compare ideal mixing assumptions at the same residence time. A plant prediction requires independently validated kinetics and operating data.
+
+## Balance example
+
+Assume a steady unit with no reaction or accumulation. Save the following synthetic data as `balance.csv` one directory above the repository. Keep the column order and use UTF-8.
+
+```csv
+component,quantity_basis,quantity_unit,time_unit,in,out,generation,consumption,accumulation,absolute_tolerance,relative_tolerance,reference_scale
+ethylene,mass,kg,h,20,19,0,0,0,0.001,0.0001,20
+solvent,mass,kg,h,80,81,0,0,0,0.001,0.0001,80
+```
+
+```bash
+python skills/polymer-general/scripts/check_balance.py ../balance.csv
+```
+
+**Expected result** · Exit code `2` and `status=FAIL`. The output reports `total_balance_pass=true` and lists both `ethylene` and `solvent` in `failed_components`. In this CSV convention the residual is outlet minus inlet when reaction and accumulation vanish.
+
+| Component | In → out (kg/h) | Residual (kg/s) | Allowed magnitude (kg/s) |
+|---|---:|---:|---:|
+| Ethylene | 20 → 19 | −2.778 × 10⁻⁴ | 8.333 × 10⁻⁷ |
+| Solvent | 80 → 81 | +2.778 × 10⁻⁴ | 2.500 × 10⁻⁶ |
+
+For a passing control, set the two `out` values to `20` and `80` in a copy of this example and rerun the command on that copy. Expect exit code `0` and `status=PASS`. For measured data, check the sampling period, component assignments, assay basis and omitted reaction or inventory terms before changing any records.
+
+## Choose a workflow
+
+| Task | Entry point | What to inspect |
+|---|---|---|
+| Review equipment and streams | [process-general](tsao/process_package.py) · [JSON structure](tsao/data/process_package.schema.json) | Connections, mass and enthalpy residuals, reaction basis, cited evidence |
+| Check a polymer balance table | [polymer-general](skills/polymer-general/scripts/check_balance.py) | Units, per-component tolerances and total closure |
+| Check a POE case or package | [Case API](skills/poe/qualification.py) · [v2 schema](skills/poe/schemas/process_case.schema.json) · [Package audit](skills/poe/package_audit.py) | Material balance, property domain, model validation and file digests |
+| Study ethylene–propylene–diene rubber (EPDM) | [Input loader](skills/epdm/canonical_loader.py) · [Reaction network](skills/epdm/reaction_network.py) · [Integrator](skills/epdm/numerical_integration.py) | State identities, rate bindings, conservation and integration error |
+| Fit a polyolefin elastomer (POE) model | [Kinetics](skills/poe/kinetics.py) · [Estimation](skills/poe/estimation.py) | RK4 trajectories, bounded rate fit, information and optimization gap |
+
+<details>
+<summary>Create a project and review a process package</summary>
+
+```bash
 python -m tsao.cli init --brief examples/generic-process/brief.yaml --out work/demo
 python -m tsao.cli audit project --root work/demo
+python -m tsao.cli package template --family generic
 ```
 
-The generated project and template are starting records, not approved designs. Inspect their `status`, `errors`, `holds` and `reason_codes` before continuing.
+The [sample brief](examples/generic-process/brief.yaml) produces a project manifest and a governance directory. Choose an empty output location for each new project. Project audit checks the record structure. The last command prints a separate JSON template. Save that output as UTF-8 in `work/package.json` and run the following check.
 
 ```bash
-python -m tsao.cli package template --family generic
-python -m tsao.cli package audit --file path/to/process-package.json
-python -m tsao.cli epdm validate-v2 --file skills/epdm/fixtures/v2_phase_a2_reference_project.json
-python -m tsao.cli epdm canonicalize --file skills/epdm/fixtures/v2_phase_a2_reference_project.json --out work/canonical.json
+python -m tsao.cli package audit --file work/package.json
 ```
 
-`package audit` returns nonzero for a failed or held package. Duplicate JSON keys and non-finite JSON numbers are rejected rather than silently overwriting evidence. The default `STEADY_PROCESS` profile requires nonempty equipment/streams and explicit incoming/outgoing boundaries. `METADATA_ONLY` permits a document scaffold but reports `balance_status=NOT_EVALUATED` and cannot return overall `PASS`.
+An untouched template returns `HOLD` with exit code `2`. Its `METADATA_ONLY` profile leaves `balance_status=NOT_EVALUATED`. To audit a steady process, provide a design basis, connected equipment and streams, explicit incoming and outgoing boundaries, evidence and approvals, then select `STEADY_PROCESS`. Inspect `declared_status`, `evaluated_status`, `reason_codes` and `metrics`. The generic auditor returns `2` for both `FAIL` and `HOLD`.
 
-## Mathematical contracts mapped to code
+</details>
 
-### 1. Composition and process topology
+<details>
+<summary>Validate an EPDM input and run a separate integration check</summary>
 
-For each stream, mass fractions obey
+```bash
+python -m tsao.cli epdm validate-v2 --file skills/epdm/fixtures/v2_phase_a2_reference_project.json
+python -m tsao.cli epdm canonicalize --file skills/epdm/fixtures/v2_phase_a2_reference_project.json --out work/canonical.json
+python -m tsao.cli epdm qualify-acceptance --load-samples 7 --output work/epdm-check.json
+```
+
+The first two commands validate the A2 input and write its normalized manifest. The third uses the [A1 reference input](skills/epdm/fixtures/v2_phase_a1_reference_project.json) to run the [software acceptance calculation](skills/epdm/acceptance.py). It checks 20 states and 41 reaction bindings, then isolates one activation reaction for comparison with an analytical solution. Inspect `checks`, `metrics.analytic_absolute_error` and `integration.maximum_conservation_residual`. This test does not calibrate all 41 rates.
+
+![EPDM process model and evidence flow](docs/assets/atlas-v2/architecture-en.svg)
+
+For an experiment, derive liquid-phase ethylene, propylene and ENB concentrations from measured conditions and a component-specific phase-equilibrium or solubility model valid at that temperature. Feed fractions, dissolved concentrations and polymer incorporation are distinct quantities. Record pressure, fugacity or activity as applicable. For batch and semibatch runs, retain the time history or identify initial and final conditions. An unsupported correlation or missing measurement remains `HOLD`.
+
+</details>
+
+<details>
+<summary>Check a POE process record and its evidence</summary>
+
+Pass a [v2 case](skills/poe/schemas/process_case.schema.json) to `skills.poe.core.validate_process_case`. Read `metrics.material_balance` for per-component results. A complete package also requires a manifest, deliverables, record digests, evidence and model passports. The [end-to-end example](tests/test_process_release_regressions.py) tests both a valid package and a composition swap at equal throughput.
+
+Use `property_query.composition` for fractions on the same basis as the method’s `composition_domain`. Omitted species count as zero. The fractions must sum to 1 within 10⁻⁹. Out-of-domain queries or process components outside the method’s scope give `HOLD`. Keep v2 `flow` separate from legacy `flow_kg_h`.
+
+The [decision evaluator](skills/poe/acceptance_status.py) distinguishes software checks from engineering and HSE decisions. Each decision requires qualified evidence, `decision_use=true`, a named reviewer and an accessible relative artifact path with a matching SHA-256. A digest establishes file identity. Reviewers remain responsible for measurement validity and authorization.
+
+</details>
+
+## Verification
+
+Check the source identity, inventory and regression suite from a clean checkout. The full test runner removes generated `build/`, `dist/`, `wheelhouse/` and top-level `*.egg-info` directories before starting.
+
+```bash
+python -m tsao.cli doctor --root . --profile core
+python -m tsao.skillpacks --root .
+python -m pytest tests/test_process_release_regressions.py
+python scripts/run_ci.py
+```
+
+| Check | How to interpret it |
+|---|---|
+| `doctor` | Inspect `checks.provenance` if a file is missing or changed. Compare against the checkout before updating a manifest. |
+| `skillpacks` | Expect `process-general`, `epdm`, `poe` and `polymer-general` in `subskills`. |
+| [Full suite](scripts/run_ci.py) | See `reports/runtime/CI_RESULTS.json`. The combined statement and branch coverage threshold is 75% for `skills.poe`, `skills.epdm`, `tsao.process_package` and `tsao.skillpacks`, excluding the two specialist script directories. |
+| `PASS_WITH_EXTERNAL_HOLDS` | Reference calculations passed. Check outstanding external model validations before using the result for engineering. |
+
+A passing software check applies only to the tested revision and environment. Keep the Git commit and original reports. Plant model calibration, process safety, equipment design, operating approval and customer acceptance require independent evidence.
+
+<details>
+<summary>Check public distribution eligibility without building an artifact</summary>
+
+```bash
+python -m tsao.distribution_policy --registry-root skills/poe/data --surface wheel --surface sdist --surface source-snapshot --inventory-out work/distribution.json
+```
+
+The current check returns `BLOCKED_CONTROLLED_METADATA_CLASSIFICATION` with exit code `2`. The output is a classification summary. Public distribution remains blocked pending the owner’s legal, intellectual property and security review. See [distribution tests](tests/test_distribution_containment_v20.py) and [license notices](NOTICE.md).
+
+</details>
+
+## Equations
+
+<details>
+<summary>Stream composition, mass and energy balances</summary>
+
+The [generic auditor](tsao/process_package.py) uses kg/h for mass flow and kW for enthalpy flow and duty. Stream endpoints must agree with equipment ports. Each connection appears once per applicable port. The mass fractions obey
 
 $$
 0\le w_i\le1,\qquad \left|\sum_iw_i-1\right|\le\varepsilon_w,
 \qquad \dot m_i=\dot m\,w_i.
 $$
 
-Every stream references a declared equipment item or an explicit boundary. Equipment inlet/outlet references must agree with the stream direction and must not duplicate a physical connection. See [`process_package.py`](tsao/process_package.py).
-
-### 2. Steady mass and component closure
-
-The generic package uses kg/h for mass flow and kW for enthalpy flow/duty. A component generation term must be supported by a declared reaction basis.
+At steady state the component source and sink terms require a declared reaction basis.
 
 $$
 r_m=\sum_{in}\dot m-\sum_{out}\dot m,
@@ -103,17 +178,11 @@ r_m=\sum_{in}\dot m-\sum_{out}\dot m,
 r_i=\sum_{in}\dot m_i+G_i-\sum_{out}\dot m_i-C_i.
 $$
 
-The implemented relative residuals use an explicit reference floor of one in the canonical numeric basis:
-
 $$
 e_m=\frac{|r_m|}{\max(|\dot m_{in}|,|\dot m_{out}|,1)},
 \qquad
 e_i=\frac{|r_i|}{\max(\dot m_{i,in}+G_i,\dot m_{i,out}+C_i,1)}.
 $$
-
-The numeric floor is a scaling convention, not a dimensionless physical constant. Choose tolerances relative to the intended process scale; a zero residual does not establish that the supplied data are accurate.
-
-### 3. Steady energy closure
 
 $$
 r_H=\sum_{in}\dot H+Q-\sum_{out}\dot H,
@@ -121,96 +190,60 @@ r_H=\sum_{in}\dot H+Q-\sum_{out}\dot H,
 e_H=\frac{|r_H|}{\max(|\dot H_{in}|+|Q|,|\dot H_{out}|,1)}.
 $$
 
-Positive duty adds heat under this convention. The reference model omits kinetic/potential energy unless represented consistently in the supplied enthalpy terms.
+Positive duty adds heat. The scaling floors are 1 kg/h and 1 kW in the respective equations. The enthalpy convention omits kinetic and potential energy unless the supplied terms already include them.
 
-### 4. Dimensioned POE balance and units
+</details>
 
-The material-balance API accepts explicit `{value, unit, basis}` quantities, then converts mass to kg/s or amount of substance to mol/s. For molecular weight in g/mol,
+<details>
+<summary>POE mass and molar basis, reaction terms and tolerances</summary>
+
+The [v2 balance](skills/poe/material_balance.py) requires `{value, unit, basis}`. Canonical rates use kg/s or mol/s. Conversion between bases requires each relevant molecular weight in g/mol.
 
 $$
 \dot n_i=\frac{1000\dot m_i}{M_i},\qquad
 \dot m_i=\frac{M_i\dot n_i}{1000}.
 $$
 
-A reaction must satisfy the declared molar-mass contract when evaluated on a mass basis:
+On the mass basis the first equation checks stoichiometry against the supplied molar masses. Elemental conservation requires a separate chemical check. The second equation gives the molar source rate.
 
 $$
 \sum_i\nu_{ij}M_i\approx0,
 \qquad R_i=\sum_j\nu_{ij}\dot\xi_j.
 $$
 
-This is a check against supplied molecular weights, not an elemental chemistry proof. Missing cross-basis molecular weights are an error.
+The CSV and v2 APIs use accumulation minus net input. Each component must meet its own limit. The absolute tolerance has flow units, the relative tolerance is dimensionless and the reference scale is positive. Steady cases must declare zero accumulation. Dynamic cases supply accumulation for every component.
 
 $$
 r_i=\dot N_{i,acc}-(F_{i,in}-F_{i,out}+G_i-C_i),
 \qquad |r_i|\le a_i+r\,s_i.
 $$
 
-Here $a_i$ has the same flow unit as the residual, $r$ is dimensionless and $s_i>0$ is the declared component reference scale. Every component must pass; opposite component errors cannot cancel into overall acceptance. Steady mode requires an explicit steady-state declaration and exactly zero accumulation. Dynamic mode requires measured/modelled accumulation quantities.
-
-### 5. Numerical range
-
-[`numeric_contract.py`](tsao/numeric_contract.py) validates inputs and computed sums/products/quotients. Finite inputs can still overflow during aggregation. Nonzero conversions that underflow to zero are rejected. Public process-case/package auditors return `FAIL`; unavailable metrics remain JSON `null`. Direct numerical helpers raise `ValueError` (the v16 balance API uses its `ContractError` subclass). They do not substitute physical zero or emit JSON NaN/Infinity for an unrepresentable audited balance.
-
-$$
-\operatorname{isfinite}(x_{input})\ \not\Rightarrow\
-\operatorname{isfinite}\!\left(\sum_i x_i\right).
-$$
-
-The public [`validate_process_case`](skills/poe/qualification.py) entry point checks the external-feed, external-product and declared-loss totals before evaluating
+The [legacy case check](skills/poe/qualification.py) compares external mass flows. Excess residual gives `HOLD`. A nonrepresentable total or residual gives `FAIL`.
 
 $$
 e_{case}=\frac{|F_{external}-P_{external}-L_{declared}|}{F_{external}},
 \qquad F_{external}>0.
 $$
 
-A non-representable total or residual is `FAIL`; a finite residual above the declared tolerance is `HOLD`. A content-qualified POE package passes its stored bytes and SHA-256 checks before this same numerical validator runs, so intact files cannot conceal an invalid balance. The v16/v17 compatibility balances also check unit conversion, residual summation and computed tolerances. Their existing canonical reference floors remain $10^{-30}$ and $1$, respectively; callers must choose dimensional absolute tolerance and dimensionless relative tolerance for the stated canonical units. These engineering conventions are not arbitrary-scale stoichiometric conservation tests.
+</details>
 
-[`process_general.py`](tsao/process_general.py) includes bounded reference calculations:
+<details>
+<summary>EPDM time stepping and POE rate fitting</summary>
 
-$$
-A=\frac{\mathrm{MTBF}}{\mathrm{MTBF}+\mathrm{MTTR}},\qquad
-X_{CSTR}=\frac{k\tau}{1+k\tau},\qquad
-\eta_F=\frac{n z F}{I t},\quad F=96485.33212\ \mathrm{C\,mol^{-1}}.
-$$
-
-Availability scales the times before addition; CSTR conversion and Faradaic efficiency evaluate representable ratios without overflowing intermediate products. Equal positive MTBF/MTTR values therefore give $A=0.5$, including large numerical stress cases. A final nonzero result below floating-point range is rejected. Very large positive exposure in bounded CSTR/PFR conversion can legitimately round to one; this is distinct from silently replacing an unrepresentable flow with zero. Faradaic efficiency still requires positive electron count, current and time and rejects values above $1+10^{-9}$. These helpers retain their model assumptions and do not certify equipment reliability or electrochemical experiments.
-
-The strict CSV entry point [`check_balance.py`](skills/polymer-general/scripts/check_balance.py) applies the same checked conversion and summation to every component and the total. It preserves a small residual through large cancelling flows and rejects a nonzero kg/h value that would become zero kg/s. Run `python skills/polymer-general/scripts/check_balance.py your-balance.csv`; invalid numerical contracts exit with code 2, while finite evaluated imbalances report `FAIL` and also exit 2.
-
-[`tests/test_public_numeric_boundaries.py`](tests/test_public_numeric_boundaries.py) exercises these public calls and the real CSV command, including a POE package whose real file digest is updated after numerical damage, overflow/underflow failures, large finite cancellations, normal zero results and unchanged tolerance conventions.
-
-JSON decoding is part of this numerical boundary. Project manifests, work-package matrices, gate ledgers, POE package records, caller-supplied EPDM state catalogs and both EPDM file-audit/canonicalization commands reject duplicate keys, non-finite numbers and nonzero decimal numbers that would become zero. In particular, a nonzero measurement uncertainty or declared loss cannot disappear before its semantic checks. True signed zeros, representable subnormals such as `5e-324`, and exact JSON integers remain valid. Rescale the physical quantity and its declared unit when an input is outside the supported floating-point range; do not replace it with zero. An already rounded Python float cannot reveal its original decimal source.
-
-The compatibility helper [`mean_absolute_percentage_error`](tsao/contracts_v17.py) uses only nonzero observations:
-
-$$
-I=\{i:y_i\ne0\},\qquad
-\mathrm{MAPE}_{fraction}=\frac{1}{|I|}\sum_{i\in I}\left|\frac{y_i-\hat y_i}{y_i}\right|.
-$$
-
-It returns `None` when $I$ is empty. The return value is a fraction (`0.1` means 10%), and zero observations are excluded rather than replaced by an arbitrary epsilon. Finite ratios and means are preserved when only an intermediate difference or sum overflows; an unrepresentable ratio raises `ValueError`. Check the number and relevance of nonzero observations before using this diagnostic for model selection. The new [decision-input](tests/test_decision_input_integrity.py) and [MAPE](tests/test_mape_range_integrity.py) regressions include actual CLI rejection and valid-input controls.
-
-Source-identity audits support ordinary Git checkouts and linked worktrees. Git's `.git` directory or pointer file is excluded consistently, while tracked source configuration such as `.gitignore` remains in the inventory. Changing a local worktree pointer therefore cannot alter the audited software identity.
-
-Manifest paths must stay relative to the audited root. Absolute paths, parent traversal, UNC paths and Windows drive-relative forms such as `C:outside.txt` are rejected before file reads. Every verification reads the current file contents and recomputes canonical sizes and SHA-256 digests; a same-size edit must still fail its identity check. [Path and content regressions](tests/test_provenance_path_equivalence.py) cover Unicode names, relative roots, newline equivalence, binary mutations, missing files and unlisted additions.
-
-### 6. Adaptive integration and fitting
-
-EPDM's Dormand–Prince pair compares each component before taking the maximum:
+EPDM uses a Dormand–Prince 5(4) pair. The largest scaled component error governs step acceptance together with state validity, nonnegativity and conservation. Exhausting a time or step budget may give `HOLD`.
 
 $$
 e=\max_i\frac{|y_i^{(5)}-y_i^{(4)}|}
 {a+r\max(|y_{n,i}|,|y_i^{(5)}|)}\le1.
 $$
 
-Step acceptance also requires valid linkage, finite states, nonnegative-state and conservation checks; time/step budgets can return `HOLD`. This is not a ratio of vector norms. POE reference kinetics uses the classical RK4 update
+The POE reference trajectory uses classical RK4.
 
 $$
 y_{n+1}=y_n+\frac{h}{6}(k_1+2k_2+2k_3+k_4).
 $$
 
-The reference single-rate fit uses
+The single-rate fit takes time in seconds and rate in s⁻¹. Conversion is dimensionless.
 
 $$
 X(t;k)=1-e^{-kt}=-\operatorname{expm1}(-kt),\qquad
@@ -218,79 +251,53 @@ J(k)=\sum_i w_i[X(t_i;k)-X_i]^2,
 \quad k_{min}\le k\le k_{max}.
 $$
 
-Here `t_i` is seconds, `k` is s⁻¹, and conversion `X_i` is dimensionless. The
-objective need not be unimodal: its derivative
-
 $$
 J'(k)=2\sum_i w_i t_i e^{-kt_i}[X(t_i;k)-X_i]
 $$
 
-has no fixed sign for arbitrary observations. Golden-section search is used
-only to seed a feasible candidate. Since `J(k) >= 0`, a seed already within the
-requested objective gap of zero is certified immediately; other cases use a
-bounded branch-and-bound pass that uses the
-monotonicity of `X(t_i;k)` to lower-bound each interval by the weighted squared
-distance from each observation to its prediction interval. A Taylor lower
-bound tightens the estimate where useful. The pass reports the objective-gap
-fraction, tolerance, and split count; it sets `optimization_converged=true`
-only when the gap is within the default `1e-12` fraction of total weight. The
-default budget is 96 interval splits. If the gap remains open at that budget,
-the result is `HOLD`; its rate constant is only the best feasible candidate
-found so far. The bound includes conservative binary64/libm padding and is a
-numerical working enclosure, not formal interval arithmetic over real numbers.
-
-The bounded Brent, golden, and scalar minimization methods documented by SciPy
-are local methods; its manual directs users to global optimization when an
-objective has multiple local minima: [SciPy `minimize_scalar`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize_scalar.html).
-
-A local sensitivity/information diagnostic is
+The objective can have several local minima. Golden-section search supplies a candidate. A sufficiently small gap to the zero lower bound certifies it directly. Otherwise, the branch-and-bound algorithm combines monotone prediction intervals with a Taylor bound. Defaults are a gap of 10⁻¹² times total weight and at most 96 splits. An unresolved gap produces `HOLD` and a provisional candidate. The bound includes floating-point padding. A formal interval proof would require additional analysis.
 
 $$
 S_i=t_i e^{-kt_i},\qquad I=\sum_iw_iS_i^2.
 $$
 
-Identifiability is a local information-threshold diagnostic, separate from the
-objective-gap gate. It is conditional on the chosen model, observations and
-numerical threshold. It does not prove a globally unique kinetic mechanism or
-an externally qualified industrial parameter set. If the information value
-cannot be represented as a finite float, the result reports it as null and
-holds identifiability.
+Local information depends on observations, model and threshold. An unrepresentable information value gives `null` and holds identifiability. Even a converged fit needs independent validation to support a mechanism.
 
-## Decision and evidence strategy
+</details>
 
-The same conservative ordering is used for applicable decision records: explicit `FAIL` survives aggregation; `HOLD`, `CONDITIONAL`, unknown or unevaluated records cannot become `PASS`. The package reports both declared and recomputed states and a mismatch reason when appropriate.
+<details>
+<summary>Numerical limits, reference calculations and input integrity</summary>
 
-For POE engineering/HSE evidence, a record needs `QUALIFIED`, `decision_use=true`, a named approver, a repository-relative artifact path and a matching SHA-256. Missing files, symlinks, path escapes, duplicate evidence IDs, conflicting `status/result` and malformed references do not qualify. Pure in-memory declarations without an artifact root remain unevaluated/held. Software result `status`, `errors`, `holds` and optional boolean `pass` must agree.
+The [numeric checks](tsao/numeric_contract.py) reject overflow and nonzero flows lost to underflow. The [JSON reader](tsao/json_contract.py) rejects duplicate keys, nonfinite values and decimal underflow. Where a result cannot be represented, the audited path reports failure and direct numerical helpers raise `ValueError`.
 
-Use this sequence:
+$$
+\operatorname{isfinite}(x_{input})\ \not\Rightarrow\
+\operatorname{isfinite}\!\left(\sum_i x_i\right).
+$$
 
-1. Register the source, original unit, method, uncertainty and applicability of each input.
-2. Select the narrowest Skill and an explicit process profile; resolve topology and unit conversion first.
-3. Close every component and energy balance before fitting or optimizing.
-4. Fit against identified observations; reserve independent validation data and record parameter uncertainty.
-5. Keep software checks, scientific model validation, engineering review and HSE review as separate decisions.
-6. Repeat the full quality gates after any code/data change, retaining the commit and raw logs.
+The [reference functions](tsao/process_general.py) compute availability, stirred-tank conversion and Faradaic efficiency. Current, time and electron count must be positive. The efficiency check rejects values above $1+10^{-9}$.
 
-## Tests and delivery
+$$
+A=\frac{\mathrm{MTBF}}{\mathrm{MTBF}+\mathrm{MTTR}},\qquad
+X_{CSTR}=\frac{k\tau}{1+k\tau},\qquad
+\eta_F=\frac{n z F}{I t},\quad F=96485.33212\ \mathrm{C\,mol^{-1}}.
+$$
 
-```bash
-python scripts/run_ci.py
-python skills/epdm/scripts/audit_epdm.py
-python skills/poe/scripts/audit_p0.py --root .
-python skills/poe/scripts/audit_p1.py --root .
-python scripts/sync_readme_visuals.py --check
-# Expected containment failures while historical source metadata remains controlled:
-python -m pip wheel --no-deps --no-build-isolation . -w wheelhouse
-python scripts/export_source_snapshot.py --root . --out dist/source.zip
-```
+The [MAPE helper](tsao/contracts_v17.py) excludes zero observations. It returns a fraction, so 0.1 means 10%. When every observation is zero it returns `None`.
 
-The unchanged 75% gate applies to the combined statement-and-branch percentage reported by `coverage.py` with branch tracing enabled. In [`scripts/run_ci.py`](scripts/run_ci.py), the measured scope is `skills.poe`, `skills.epdm`, `tsao.process_package`, and `tsao.skillpacks`; `skills/poe/scripts/*` and `skills/epdm/scripts/*` are omitted. New entrypoint regressions exercise negative decision states, empty topology, arithmetic overflow/underflow, malformed software results, local artifact tampering and duplicate JSON keys. Historical fixtures are synthetic software tests. Current results must be read from CI for the exact commit, not copied from an old badge.
+$$
+I=\{i:y_i\ne0\},\qquad
+\mathrm{MAPE}_{fraction}=\frac{1}{|I|}\sum_{i\in I}\left|\frac{y_i-\hat y_i}{y_i}\right|.
+$$
 
-The coordinating [seven-repository acceptance prompt](https://github.com/SUNHAOJUN22/TsaoSciResearcher/blob/main/docs/SEVEN_REPOSITORY_ACCEPTANCE_PROMPT.md) defines two three-hour successful-test-process segments per repository. A completed local regression does not mean that six-hour receipts exist. Segmented software regression is distinct from continuous plant/service operation or external solver certification.
+The compatibility balance floors remain 10⁻³⁰ for v16 and 1 for v17. [Source verification](tsao/provenance.py) rereads the files under the audited root, checks canonical byte counts and hashes, and rejects paths that escape the root. See [numerical tests](tests/test_public_numeric_boundaries.py) and [path tests](tests/test_provenance_path_equivalence.py).
 
-## Historical performance reference
+</details>
 
-The following table is retained for its versioned historical comparison only. It is not a new measurement of this repair. Current CI reruns numerical parity and same-runner comparisons against its configured baseline, with all thresholds unchanged. See [performance evidence](reports/PERFORMANCE_TECHNOLOGY_REVIEW.md).
+<details>
+<summary>Historical performance reference · alpha.11</summary>
+
+This [archived comparison](reports/PERFORMANCE_COMPARISON_ALPHA11.json) applies only to the measured revisions. The current CI workflow compares its configured baselines on the same runner.
 
 <!-- PERFORMANCE_RESULTS_START -->
 | Workload | Baseline median | Optimized median | Ratio | Peak memory | Parity |
@@ -323,48 +330,96 @@ The following table is retained for its versioned historical comparison only. It
 | Source identity, 300 files build + verify → Source identity, 3,000 files build + verify | 0.924 | 1.25 | PASS |
 <!-- PERFORMANCE_RESULTS_END -->
 
-## Governed visual atlas
+</details>
 
-The 32 existing deterministic SVGs remain an engineering/reference catalog. They describe architecture and contracts; they are separate from the language-specific AI concept image above and do not certify a calculation.
+## Diagram index
+
+[Architecture](ARCHITECTURE.md) · [Capabilities](docs/CAPABILITY_MATRIX.md) · [Evidence policy](docs/EVIDENCE_POLICY.md) · [Visual guide](docs/README_VISUAL_SYSTEM.md) · [License](LICENSE)
+
+The diagrams describe methods and design concepts. They do not report measurements or confirm external execution.
 
 <details>
-<summary>Open the source-controlled reference diagrams</summary>
+<summary>Process packages and equipment</summary>
 
-![Acceptance Readiness Map](docs/assets/readme/acceptance-readiness-map.svg)
-![Agentic Qualification Orchestrator](docs/assets/readme/agentic-qualification-orchestrator.svg)
-![Ai Scientific Reasoning Loop](docs/assets/readme/ai-scientific-reasoning-loop.svg)
-![Autonomous Experiment Loop](docs/assets/readme/autonomous-experiment-loop.svg)
-![Batch Parameter Scan](docs/assets/readme/batch-parameter-scan.svg)
-![Control Safety Cause Effect](docs/assets/readme/control-safety-cause-effect.svg)
-![Dependency Lock Supply Chain](docs/assets/readme/dependency-lock-supply-chain.svg)
-![Epdm Canonical Publication Pipeline](docs/assets/readme/epdm-canonical-publication-pipeline.svg)
-![Epdm Catalyst Kinetics Network](docs/assets/readme/epdm-catalyst-kinetics-network.svg)
-![Epdm Identifiability Uncertainty](docs/assets/readme/epdm-identifiability-uncertainty.svg)
-![Epdm Multiscale Chain](docs/assets/readme/epdm-multiscale-chain.svg)
-![Epdm Process Flowsheet](docs/assets/readme/epdm-process-flowsheet.svg)
-![Epdm Product Customer Bridge](docs/assets/readme/epdm-product-customer-bridge.svg)
-![Epdm Reactor Mode Map](docs/assets/readme/epdm-reactor-mode-map.svg)
-![Epdm Three Level Models](docs/assets/readme/epdm-three-level-models.svg)
-![Evidence Gate System](docs/assets/readme/evidence-gate-system.svg)
-![Governed Math Stack](docs/assets/readme/governed-math-stack.svg)
-![Law To Grade Inverse Design](docs/assets/readme/law-to-grade-inverse-design.svg)
-![Main Only Delivery Lifecycle](docs/assets/readme/main-only-delivery-lifecycle.svg)
-![Model Risk Governance](docs/assets/readme/model-risk-governance.svg)
-![Multiscale Digital Thread](docs/assets/readme/multiscale-digital-thread.svg)
-![Performance Regression Gate](docs/assets/readme/performance-regression-gate.svg)
-![Process Knowledge Graph](docs/assets/readme/process-knowledge-graph.svg)
-![Process Package Architecture](docs/assets/readme/process-package-architecture.svg)
-![Process Package Data Model](docs/assets/readme/process-package-data-model.svg)
-![Recovery Recycle Risk Loop](docs/assets/readme/recovery-recycle-risk-loop.svg)
-![Simulation Integration Contract](docs/assets/readme/simulation-integration-contract.svg)
-![Source Snapshot Self Validation](docs/assets/readme/source-snapshot-self-validation.svg)
+![Process research concept illustration](docs/assets/vision-en.png)
+
 ![Tsao Process Intelligence Os](docs/assets/readme/tsao-process-intelligence-os.svg)
-![Uncertainty Decision Landscape](docs/assets/readme/uncertainty-decision-landscape.svg)
+
+![Process Package Architecture](docs/assets/readme/process-package-architecture.svg)
+
+![Process Package Data Model](docs/assets/readme/process-package-data-model.svg)
+
 ![Universal Process Package](docs/assets/readme/universal-process-package.svg)
-![Verification Pipeline](docs/assets/readme/verification-pipeline.svg)
+
+![Recovery Recycle Risk Loop](docs/assets/readme/recovery-recycle-risk-loop.svg)
+
+![Control Safety Cause Effect](docs/assets/readme/control-safety-cause-effect.svg)
+
+![Simulation Integration Contract](docs/assets/readme/simulation-integration-contract.svg)
 
 </details>
 
-## Responsibility
+<details>
+<summary>EPDM models and experiments</summary>
 
-`main` is the authoritative branch. This toolkit supports reproducible calculations and review. Qualified process engineering, external property packages, experiments, equipment/relief design, HAZOP/LOPA/SIL, operating approval and customer acceptance remain independent requirements.
+![EPDM Process Flowsheet](docs/assets/readme/epdm-process-flowsheet.svg)
+
+![EPDM Reactor Mode Map](docs/assets/readme/epdm-reactor-mode-map.svg)
+
+![EPDM Catalyst Kinetics Network](docs/assets/readme/epdm-catalyst-kinetics-network.svg)
+
+![EPDM Three Level Models](docs/assets/readme/epdm-three-level-models.svg)
+
+![EPDM Multiscale Chain](docs/assets/readme/epdm-multiscale-chain.svg)
+
+![EPDM Identifiability Uncertainty](docs/assets/readme/epdm-identifiability-uncertainty.svg)
+
+![EPDM Canonical Publication Pipeline](docs/assets/readme/epdm-canonical-publication-pipeline.svg)
+
+![EPDM Product Customer Bridge](docs/assets/readme/epdm-product-customer-bridge.svg)
+
+</details>
+
+<details>
+<summary>Research methods and design concepts</summary>
+
+![AI Scientific Reasoning Loop](docs/assets/readme/ai-scientific-reasoning-loop.svg)
+
+![Autonomous Experiment Loop](docs/assets/readme/autonomous-experiment-loop.svg)
+
+![Batch Parameter Scan](docs/assets/readme/batch-parameter-scan.svg)
+
+![Governed Math Stack](docs/assets/readme/governed-math-stack.svg)
+
+![Law To Grade Inverse Design](docs/assets/readme/law-to-grade-inverse-design.svg)
+
+![Multiscale Digital Thread](docs/assets/readme/multiscale-digital-thread.svg)
+
+![Process Knowledge Graph](docs/assets/readme/process-knowledge-graph.svg)
+
+![Uncertainty Decision Landscape](docs/assets/readme/uncertainty-decision-landscape.svg)
+
+</details>
+
+<details>
+<summary>Evidence, verification and distribution</summary>
+
+![Evidence Gate System](docs/assets/readme/evidence-gate-system.svg)
+
+![Model Risk Governance](docs/assets/readme/model-risk-governance.svg)
+
+![Acceptance Readiness Map](docs/assets/readme/acceptance-readiness-map.svg)
+
+![Agentic Qualification Orchestrator](docs/assets/readme/agentic-qualification-orchestrator.svg)
+
+![Dependency Lock Supply Chain](docs/assets/readme/dependency-lock-supply-chain.svg)
+
+![Performance Regression Gate](docs/assets/readme/performance-regression-gate.svg)
+
+![Verification Pipeline](docs/assets/readme/verification-pipeline.svg)
+
+![Source Snapshot Self Validation](docs/assets/readme/source-snapshot-self-validation.svg)
+
+![Main Only Delivery Lifecycle](docs/assets/readme/main-only-delivery-lifecycle.svg)
+
+</details>

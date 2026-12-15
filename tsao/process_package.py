@@ -168,9 +168,10 @@ def _validate_process_package(package: object) -> dict[str, Any]:
         errors.append("design_basis must be an object")
         reason_codes.add("INVALID_DESIGN_BASIS")
     else:
-        for field in ("basis_version", "components"):
-            if field not in design_basis:
-                errors.append(f"design_basis.{field} is required")
+        version = design_basis.get("basis_version")
+        if not isinstance(version, str) or not version.strip():
+            errors.append("design_basis.basis_version is required and must be non-empty text")
+            reason_codes.add("INVALID_DESIGN_BASIS")
         try:
             if _finite(design_basis.get("capacity_kg_h"), "design capacity") <= 0:
                 errors.append("design capacity must be positive")
@@ -208,6 +209,9 @@ def _validate_process_package(package: object) -> dict[str, Any]:
 
     _unique_ids(streams, "stream_id", "stream", errors)
     equipment_ids = _unique_ids(equipment, "equipment_id", "equipment", errors)
+    for node in sorted(equipment_ids & _BOUNDARY_NODES):
+        errors.append(f"equipment_id {node} is reserved for a process boundary")
+        reason_codes.add("RESERVED_BOUNDARY_ID")
     _unique_ids(utilities, "utility_id", "utility", errors)
     _unique_ids(controls, "loop_id", "control", errors)
     _unique_ids(hazards, "hazard_id", "hazard", errors)
@@ -223,7 +227,10 @@ def _validate_process_package(package: object) -> dict[str, Any]:
                 errors.append(f"evidence {identifier} has invalid status")
             else:
                 evidence_status[identifier] = state
-        if not record.get("locator") or not record.get("applicability"):
+        if any(
+            not isinstance(record.get(key), str) or not record[key].strip()
+            for key in ("locator", "applicability")
+        ):
             holds.append(f"evidence {identifier or '<unknown>'} lacks locator or applicability")
             reason_codes.add("INCOMPLETE_EVIDENCE_RECORD")
 
@@ -304,8 +311,13 @@ def _validate_process_package(package: object) -> dict[str, Any]:
             reason_codes.add("STREAM_EVIDENCE_MISSING")
         else:
             for ref in refs:
-                if ref not in evidence_ids:
+                if not isinstance(ref, str) or ref not in evidence_ids:
                     errors.append(f"stream {identifier} references unknown evidence: {ref}")
+                elif evidence_status.get(ref) != "QUALIFIED":
+                    state = evidence_status.get(ref)
+                    issues = errors if state in ("RETRACTED", "SUPERSEDED") else holds
+                    issues.append(f"stream {identifier} evidence {ref} is {state}")
+                    reason_codes.add("STREAM_EVIDENCE_NOT_QUALIFIED")
 
     max_mass_error = 0.0
     max_energy_error = 0.0
@@ -421,11 +433,16 @@ def _validate_process_package(package: object) -> dict[str, Any]:
         ):
             continue
 
+        # Separate totals are needed for scaling and to detect overflow. Do
+        # not subtract those rounded totals when an extra stream could be
+        # smaller than the last representable digit of either total.
         mass_in = finite_sum((data[0] for data in inlet_data), label="inlet mass")
         mass_out = finite_sum((data[0] for data in outlet_data), label="outlet mass")
         mass_scale = max(abs(mass_in), abs(mass_out), 1.0)
         mass_error = finite_product(
-            abs(finite_sum((mass_in, -mass_out))), divisor=mass_scale, label="relative mass error"
+            abs(finite_sum([d[0] for d in inlet_data] + [-d[0] for d in outlet_data])),
+            divisor=mass_scale,
+            label="relative mass error",
         )
         if mass_error > max_mass_error:
             max_mass_error = mass_error
@@ -446,7 +463,10 @@ def _validate_process_package(package: object) -> dict[str, Any]:
             generated = generation.get(component, 0.0)
             consumed = consumption.get(component, 0.0)
             residual = finite_sum(
-                (component_in, generated, -component_out, -consumed), label="component residual"
+                [d[2][component_position] for d in inlet_data]
+                + [-d[2][component_position] for d in outlet_data]
+                + [generated, -consumed],
+                label="component residual",
             )
             scale = max(
                 finite_sum((component_in, generated)), finite_sum((component_out, consumed)), 1.0
@@ -479,7 +499,7 @@ def _validate_process_package(package: object) -> dict[str, Any]:
         enthalpy_out = finite_sum((data[1] for data in outlet_data), label="outlet enthalpy")
         energy_scale = max(finite_sum((abs(enthalpy_in), abs(duty))), abs(enthalpy_out), 1.0)
         energy_error = finite_product(
-            abs(finite_sum((enthalpy_in, duty, -enthalpy_out))),
+            abs(finite_sum([d[1] for d in inlet_data] + [-d[1] for d in outlet_data] + [duty])),
             divisor=energy_scale,
             label="relative energy error",
         )
@@ -567,7 +587,7 @@ def _validate_process_package(package: object) -> dict[str, Any]:
             holds.append(f"acceptance {identifier} has no evidence_ids")
         else:
             for ref in refs:
-                if ref not in evidence_ids:
+                if not isinstance(ref, str) or ref not in evidence_ids:
                     errors.append(f"acceptance {identifier} references unknown evidence: {ref}")
                 elif state == "PASS" and evidence_status.get(ref) != "QUALIFIED":
                     errors.append(

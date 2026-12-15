@@ -245,11 +245,11 @@ def _stream_component_rates(
         raise MaterialBalanceContractError(f"stream {index} needs a non-empty stream_id")
     stream_id = stream_id.strip()
     flow = stream.get("flow")
+    if "flow_kg_h" in stream:
+        raise MaterialBalanceContractError(
+            f"stream {stream_id} uses deprecated flow_kg_h; migrate to flow {{value, unit, basis}}"
+        )
     if not isinstance(flow, Mapping):
-        if "flow_kg_h" in stream:
-            raise MaterialBalanceContractError(
-                f"stream {stream_id} uses deprecated flow_kg_h; migrate to flow {{value, unit, basis}}"
-            )
         raise MaterialBalanceContractError(
             f"stream {stream_id}.flow must declare value, unit, and basis"
         )
@@ -279,14 +279,14 @@ def _stream_component_rates(
     return stream_id, source, target, rates
 
 
-def _reaction_rates(
+def _reaction_terms(
     case: Mapping[str, Any],
     *,
     components: tuple[str, ...],
     selected_basis: str,
     molecular_weights: Mapping[str, float],
-) -> dict[str, float]:
-    totals = {component: 0.0 for component in components}
+) -> dict[str, list[float]]:
+    terms: dict[str, list[float]] = {component: [] for component in components}
     reactions = case.get("reactions", [])
     if reactions is None:
         reactions = []
@@ -356,8 +356,8 @@ def _reaction_rates(
                 component=component,
                 molecular_weights=molecular_weights,
             )
-            totals[component] = finite_sum((totals[component], rate), label="reaction sum")
-    return totals
+            terms[component].append(rate)
+    return terms
 
 
 def _component_quantity_map(
@@ -396,8 +396,11 @@ def _tolerance_contract(
     balance = case.get("balance")
     if not isinstance(balance, Mapping):
         raise MaterialBalanceContractError("balance contract is required")
-    absolute_raw = balance.get("absolute_tolerances")
-    if absolute_raw is None:
+    if ("absolute_tolerance" in balance) == ("absolute_tolerances" in balance):
+        raise MaterialBalanceContractError(
+            "balance must specify exactly one of absolute_tolerance or absolute_tolerances"
+        )
+    if "absolute_tolerances" not in balance:
         global_absolute = _quantity_to_canonical(
             balance.get("absolute_tolerance"),
             expected_basis=basis,
@@ -407,7 +410,7 @@ def _tolerance_contract(
         absolute = {component: global_absolute for component in components}
     else:
         absolute = _component_quantity_map(
-            absolute_raw,
+            balance["absolute_tolerances"],
             components=components,
             basis=basis,
             label="balance.absolute_tolerances",
@@ -459,8 +462,19 @@ def evaluate_material_balance(case: Mapping[str, Any]) -> dict[str, Any]:
         streams = case.get("streams")
         if not isinstance(streams, list) or not streams:
             raise MaterialBalanceContractError("streams must be a non-empty list")
-        incoming = {component: 0.0 for component in components}
-        outgoing = {component: 0.0 for component in components}
+        equipment = case.get("equipment")
+        if not isinstance(equipment, list) or not equipment:
+            raise MaterialBalanceContractError("equipment must be a non-empty list")
+        nodes: set[str] = set()
+        for item in equipment:
+            node = item.get("equipment_id") if isinstance(item, Mapping) else None
+            if not isinstance(node, str) or not node.strip() or node in nodes:
+                raise MaterialBalanceContractError("equipment_id must be non-empty and unique")
+            if node in _ALLOWED_DESTINATIONS:
+                raise MaterialBalanceContractError(f"equipment_id {node} is a reserved boundary")
+            nodes.add(node)
+        incoming: dict[str, list[float]] = {component: [] for component in components}
+        outgoing: dict[str, list[float]] = {component: [] for component in components}
         seen_streams: set[str] = set()
         for index, stream in enumerate(streams, start=1):
             if not isinstance(stream, Mapping):
@@ -475,29 +489,29 @@ def evaluate_material_balance(case: Mapping[str, Any]) -> dict[str, Any]:
             if stream_id in seen_streams:
                 raise MaterialBalanceContractError(f"duplicate stream_id: {stream_id}")
             seen_streams.add(stream_id)
-            if source == "EXTERNAL" and target == "EXTERNAL":
+            if source != "EXTERNAL" and source not in nodes:
                 raise MaterialBalanceContractError(
-                    f"stream {stream_id} cannot be EXTERNAL on both boundaries"
+                    f"stream {stream_id} has unknown source {source}"
                 )
+            if target not in nodes and target not in _ALLOWED_DESTINATIONS:
+                raise MaterialBalanceContractError(
+                    f"stream {stream_id} has unknown destination {target}"
+                )
+            if source == "EXTERNAL" and target in _ALLOWED_DESTINATIONS:
+                raise MaterialBalanceContractError(f"stream {stream_id} bypasses all equipment")
             if source == "EXTERNAL":
                 for component, value in rates.items():
-                    incoming[component] = finite_sum(
-                        (incoming[component], value), label="incoming sum"
-                    )
+                    incoming[component].append(value)
             if target in _ALLOWED_DESTINATIONS:
                 for component, value in rates.items():
-                    outgoing[component] = finite_sum(
-                        (outgoing[component], value), label="outgoing sum"
-                    )
+                    outgoing[component].append(value)
 
-        net_reaction = _reaction_rates(
+        reaction_terms = _reaction_terms(
             case,
             components=components,
             selected_basis=basis,
             molecular_weights=molecular_weights,
         )
-        generation = {component: max(value, 0.0) for component, value in net_reaction.items()}
-        consumption = {component: max(-value, 0.0) for component, value in net_reaction.items()}
 
         mode = case.get("mode")
         balance_contract = case.get("balance")
@@ -536,17 +550,14 @@ def evaluate_material_balance(case: Mapping[str, Any]) -> dict[str, Any]:
         )
         failed_components: list[str] = []
         for component in components:
-            right_hand_side = finite_sum(
-                (
-                    incoming[component],
-                    -outgoing[component],
-                    generation[component],
-                    -consumption[component],
-                ),
-                label="balance rhs",
-            )
+            # Keep every signed term until closure. A trace stream can be
+            # smaller than one ULP of a separately rounded inlet subtotal.
+            net = finite_sum(reaction_terms[component], label="reaction sum")
             residual = finite_sum(
-                (accumulation[component], -right_hand_side), label="balance residual"
+                [accumulation[component], *outgoing[component]]
+                + [-value for value in incoming[component]]
+                + [-value for value in reaction_terms[component]],
+                label="balance residual",
             )
             allowed = finite_sum(
                 (
@@ -563,10 +574,10 @@ def evaluate_material_balance(case: Mapping[str, Any]) -> dict[str, Any]:
                     component=component,
                     basis=basis,
                     canonical_unit=canonical_unit,
-                    incoming=incoming[component],
-                    outgoing=outgoing[component],
-                    generation=generation[component],
-                    consumption=consumption[component],
+                    incoming=finite_sum(incoming[component], label="incoming sum"),
+                    outgoing=finite_sum(outgoing[component], label="outgoing sum"),
+                    generation=max(net, 0.0),
+                    consumption=max(-net, 0.0),
                     accumulation=accumulation[component],
                     residual=residual,
                     absolute_residual=abs(residual),
@@ -583,7 +594,7 @@ def evaluate_material_balance(case: Mapping[str, Any]) -> dict[str, Any]:
         total_cons = finite_sum(item.consumption for item in components_result)
         total_acc = finite_sum(item.accumulation for item in components_result)
         total_residual = finite_sum(
-            (total_acc, -total_in, total_out, -total_gen, total_cons), label="total residual"
+            (item.residual for item in components_result), label="total residual"
         )
         total_allowed = finite_sum(
             (
@@ -773,7 +784,7 @@ def check_component_rows(rows: Sequence[Mapping[str, object]]) -> dict[str, Any]
     total_consumption = finite_sum(item.consumption for item in component_results)
     total_accumulation = finite_sum(item.accumulation for item in component_results)
     total_residual = finite_sum(
-        (total_accumulation, -total_in, total_out, -total_generation, total_consumption),
+        (item.residual for item in component_results),
         label="total component-row residual",
     )
     total_allowed = finite_sum(
